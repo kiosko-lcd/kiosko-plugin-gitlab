@@ -98,8 +98,26 @@ export interface Connection {
   token: string;
 }
 
-/** One read. `signal` aborts it (Kiosko aborts it after the source's `timeoutMs`). */
-export async function readMergeRequests(c: Connection, signal: AbortSignal): Promise<MyMergeRequests> {
+/** Runs `glab` (or the configured command): its standard output. Swapped in the tests. */
+export type Run = (cmd: string, args: string[], signal: AbortSignal) => Promise<{ stdout: string }>;
+const runGlab: Run = (cmd, args, signal) => execFileAsync(cmd, args, { maxBuffer: 8_000_000, signal });
+
+/** How long a "not logged in" from glab is believed before glab is asked again. */
+export const LOGGED_OUT_MS = 5 * 60_000;
+/** glab's answer when nobody is logged in to that host. */
+const LOGGED_OUT = /Unauthenticated|401 Unauthorized|glab auth login|not logged in|no token/i;
+/** The last "not logged in" of each glab and host, to throw it again without starting glab. */
+const loggedOut = new Map<string, { at: number; err: unknown }>();
+
+/**
+ * One read. `signal` aborts it (Kiosko aborts it after the source's `timeoutMs`).
+ *
+ * Through glab, a read that fails because nobody is logged in is not tried
+ * again for `LOGGED_OUT_MS`: Kiosko retries a failed source every minute,
+ * and each try started glab on its main thread to hear the same. The same
+ * error is thrown meanwhile, so the card says what it said.
+ */
+export async function readMergeRequests(c: Connection, signal: AbortSignal, run: Run = runGlab, now: () => number = Date.now): Promise<MyMergeRequests> {
   if (c.token.trim()) {
     const res = await fetch(graphqlUrl(c.host), {
       method: 'POST',
@@ -112,7 +130,11 @@ export async function readMergeRequests(c: Connection, signal: AbortSignal): Pro
     return parseMergeRequests(await res.text());
   }
   const args = ['api', 'graphql', '-f', `query=${QUERY}`, ...(c.host.trim() ? ['--hostname', c.host.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '')] : [])];
-  const { stdout } = await execFileAsync(c.bin || 'glab', args, { maxBuffer: 8_000_000, signal }).catch((e: unknown) => {
+  const who = `${c.bin || 'glab'}|${c.host.trim()}`;
+  const out = loggedOut.get(who);
+  if (out && now() - out.at < LOGGED_OUT_MS) throw out.err;
+  const { stdout } = await run(c.bin || 'glab', args, signal).catch((e: unknown) => {
+    if (LOGGED_OUT.test(`${(e as { stderr?: unknown }).stderr ?? ''}`)) loggedOut.set(who, { at: now(), err: e });
     if ((e as { code?: unknown }).code !== 'ENOENT') throw e;
     throw new PluginError({
       en: 'glab not found: install the GitLab CLI, or set an access token in this source',
@@ -122,6 +144,7 @@ export async function readMergeRequests(c: Connection, signal: AbortSignal): Pro
       'zh-Hans': '找不到 glab：请安装 GitLab CLI，或在此数据源中设置访问令牌',
     }, { cause: e });
   });
+  loggedOut.delete(who);
   return parseMergeRequests(stdout);
 }
 
