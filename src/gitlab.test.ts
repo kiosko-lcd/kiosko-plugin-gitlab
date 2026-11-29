@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createCanvas } from '@napi-rs/canvas';
 import * as realKit from '@loksly/lcd-canvas-kit';
 import { createBaseContext, DEFAULT_THEME, errorMessage, validate, type WidgetDefinition } from '@kiosko/sdk';
-import { demoMergeRequests, graphqlUrl, inProjects, parseMergeRequests, pipelineItems, readMergeRequests, pipelineLook, reviewItems, shortRef, type MergeRequest, type MyMergeRequests } from './gitlab.ts';
+import { LOGGED_OUT_MS, type Run, demoMergeRequests, graphqlUrl, inProjects, parseMergeRequests, pipelineItems, readMergeRequests, pipelineLook, reviewItems, shortRef, type MergeRequest, type MyMergeRequests } from './gitlab.ts';
 import plugin, { pipelines, reviews } from './index.ts';
 
 const node = (ref: string, status: string | null, extra = {}) => ({
@@ -166,4 +166,46 @@ test('read: without glab and without a token, an error the user can act on, in t
     assert.match(errorMessage(e, 'zh-TW'), /找不到 glab/);
     return true;
   });
+});
+
+test('read: glab not logged in is asked again after LOGGED_OUT_MS, not on every retry; the error stays the same', async () => {
+  const signal = new AbortController().signal;
+  let t = 0, spawns = 0, logged = false;
+  const answer = JSON.stringify({ data: { currentUser: { username: 'me', authoredMergeRequests: { nodes: [] }, reviewRequestedMergeRequests: { nodes: [] }, assignedMergeRequests: { nodes: [] } } } });
+  const run: Run = async () => {
+    spawns++;
+    if (logged) return { stdout: answer };
+    throw Object.assign(new Error('Command failed: glab api graphql'), { code: 1, stderr: '   ERROR  \n\n  Unauthenticated.  \n' });
+  };
+  const c = { bin: 'glab', host: 'gitlab.example.com', token: '' };
+  const errors: string[] = [];
+  // Kiosko retries a failed source every minute: ten minutes of it.
+  for (let i = 0; i < 10; i++) {
+    t = i * 60_000;
+    await assert.rejects(readMergeRequests(c, signal, run, () => t), (e: unknown) => {
+      errors.push((e as Error).message);
+      return true;
+    });
+  }
+  assert.equal(spawns, Math.ceil((10 * 60_000) / LOGGED_OUT_MS), 'glab started once per LOGGED_OUT_MS');
+  assert.deepEqual(new Set(errors), new Set(['Command failed: glab api graphql']), 'the card says what it said');
+  // Another host is another login.
+  await assert.rejects(readMergeRequests({ ...c, host: 'gitlab.com' }, signal, run, () => t));
+  assert.equal(spawns, 3);
+  // Logged in: read on the next try past the wait, and every time after.
+  logged = true;
+  t += LOGGED_OUT_MS;
+  assert.equal((await readMergeRequests(c, signal, run, () => t)).authored.length, 0);
+  await readMergeRequests(c, signal, run, () => t);
+  assert.equal(spawns, 5);
+});
+
+test('read: other glab failures (the network) are tried again on every read, as before', async () => {
+  let spawns = 0;
+  const run: Run = async () => {
+    spawns++;
+    throw Object.assign(new Error('Command failed'), { code: 1, stderr: 'dial tcp: lookup gitlab.example.com: no such host' });
+  };
+  for (let i = 0; i < 3; i++) await assert.rejects(readMergeRequests({ bin: 'glab', host: 'gitlab.example.com', token: '' }, new AbortController().signal, run, () => i * 60_000));
+  assert.equal(spawns, 3);
 });
