@@ -5,8 +5,8 @@
  * (Kiosko 0.2.12 on): gitlab.com and a company host, each with its own
  * token, and each tile picks one.
  */
-import { defineSource, definePlugin, defineWidget, drawEmpty, listLayout, listOptions, t } from '@kiosko/sdk';
-import { drawLines } from './draw.ts';
+import { defineSource, definePlugin, defineWidget, drawEmpty, listOptions, t } from '@kiosko/sdk';
+import { drawLines, listColumns } from './draw.ts';
 import { demoMergeRequests, pipelineItems, pipelineLook, readMergeRequests, reviewItems, shortRef, type MyMergeRequests } from './gitlab.ts';
 
 export * from './gitlab.ts';
@@ -88,16 +88,17 @@ export const pipelines = defineWidget({
     const { colors } = theme;
     const list = pipelineItems(data, options);
     if (!list.length) return drawEmpty(g, ctx, tr({ en: 'No open merge requests', es: 'Ninguna MR abierta', de: 'Keine offenen Merge Requests', 'zh-Hant': '沒有開啟中的 MR', 'zh-Hans': '没有开放中的 MR' }));
-    const plan = listLayout(box, list.length, options, {
+    const columns = listColumns(box, list.length, options, {
       sizes: { 'one-line': { min: 22, max: Math.max(22, Math.min(46, box.w / 10)) }, detailed: { min: 40, max: Math.max(40, Math.min(80, box.w / 5)) } },
       // Tall tiles with room: two lines per merge request (title; status and reference).
       auto: (b, n) => (b.h >= b.w * 0.7 && b.h / n >= 50 ? 'detailed' : 'one-line'),
       minRows: 3,
     });
-    drawLines(g, ctx, plan, list.map((m) => {
+    const lines = list.map((m) => {
       const look = pipelineLook(m.pipeline, colors);
       return { color: look.color, title: m.title, strong: look.rank === 0, ref: shortRef(m.reference, options.aliases), status: tr(look.label) };
-    }), { dots: true });
+    });
+    for (const c of columns) drawLines(g, { ...ctx, box: c.box }, c.plan, lines.slice(c.from), { dots: true });
   },
   demo,
 });
@@ -141,13 +142,13 @@ export const reviews = defineWidget({
     const { colors } = theme;
     const list = reviewItems(data, options);
     if (!list.length) return drawEmpty(g, ctx, tr({ en: 'Nothing to review', es: 'Nada que revisar', de: 'Nichts zu reviewen', 'zh-Hant': '沒有要審查的', 'zh-Hans': '没有待审查的' }));
-    const plan = listLayout(box, list.length, options, {
+    const columns = listColumns(box, list.length, options, {
       sizes: { 'one-line': { min: 22, max: Math.max(22, Math.min(46, box.w / 10)) }, detailed: { min: 40, max: Math.max(40, Math.min(84, box.w / 5.5)) } },
       // Two lines (whose, how long) while every row gets room for them; one line when that shows more of the list.
       auto: (b, n) => (b.h / Math.max(1, n) >= 40 ? 'detailed' : 'one-line'),
       minRows: 2,
     });
-    drawLines(g, ctx, plan, list.map(({ m, done }) => {
+    const lines = list.map(({ m, done }) => {
       const look = pipelineLook(m.pipeline, colors);
       const waited = fmt.ago(m.createdAt, { suffix: false });
       return {
@@ -160,7 +161,8 @@ export const reviews = defineWidget({
         meta: ` · ${m.author} · ${waited}${done ? ` · ${tr({ en: 'approved', es: 'aprobada', de: 'genehmigt', 'zh-Hant': '已核准', 'zh-Hans': '已批准' })}` : ''}`,
         aside: waited,
       };
-    }), { dots: false });
+    });
+    for (const c of columns) drawLines(g, { ...ctx, box: c.box }, c.plan, lines.slice(c.from), { dots: false });
   },
   demo,
 });
