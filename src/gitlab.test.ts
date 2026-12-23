@@ -4,6 +4,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import * as realKit from '@loksly/lcd-canvas-kit';
 import { createBaseContext, DEFAULT_THEME, errorMessage, validate, type WidgetDefinition } from '@kiosko/sdk';
 import { LOGGED_OUT_MS, type Run, demoMergeRequests, graphqlUrl, inProjects, parseMergeRequests, pipelineItems, readMergeRequests, pipelineLook, reviewItems, shortRef, type MergeRequest, type MyMergeRequests } from './gitlab.ts';
+import { listColumns } from './draw.ts';
 import plugin, { pipelines, reviews } from './index.ts';
 
 const node = (ref: string, status: string | null, extra = {}) => ({
@@ -208,4 +209,19 @@ test('read: other glab failures (the network) are tried again on every read, as 
   };
   for (let i = 0; i < 3; i++) await assert.rejects(readMergeRequests({ bin: 'glab', host: 'gitlab.example.com', token: '' }, new AbortController().signal, run, () => i * 60_000));
   assert.equal(spawns, 3);
+});
+
+test('a tile much wider than tall: two columns when that makes the rows taller or shows more; "+N more" under the second', () => {
+  const spec = { sizes: { 'one-line': { min: 22, max: 46 }, detailed: { min: 40, max: 84 } }, auto: (b: { h: number }, n: number) => (b.h / n >= 40 ? 'detailed' as const : 'one-line' as const) };
+  const bar = { x: 0, y: 0, w: 1880, h: 400 };
+  const [left, right] = listColumns(bar, 6, {}, spec);
+  assert.deepEqual([left!.plan.shown, right!.plan.shown, right!.from], [3, 3, 3]);
+  assert.ok(right!.plan.rows[0]!.x >= left!.box.x + left!.box.w && right!.box.x + right!.box.w <= bar.w + 0.01);
+  const many = listColumns(bar, 60, {}, spec);
+  assert.equal(many[0]!.plan.more, null);
+  assert.equal(many[0]!.plan.shown + many[1]!.plan.shown + many[1]!.plan.hidden, 60);
+  assert.ok(many[1]!.plan.more);
+  assert.equal(listColumns(bar, 2, {}, spec).length, 1, 'few items: one column, as tall');
+  assert.equal(listColumns(bar, 6, { rows: 4 }, spec).length, 1, 'rows set by the user');
+  assert.equal(listColumns({ ...bar, w: 600 }, 6, {}, spec).length, 1);
 });
